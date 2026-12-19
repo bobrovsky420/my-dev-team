@@ -31,3 +31,6 @@ TODO.md
 
 .claude/
 .vscode/
+
+# Upload credentials: never commit
+.pypirc
