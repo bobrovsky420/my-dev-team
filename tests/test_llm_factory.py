@@ -12,6 +12,7 @@ def test_get_valid_providers_reads_config():
     providers = get_valid_providers()
     assert 'ollama' in providers
     assert 'anthropic' in providers
+    assert 'kimi' in providers
 
 
 def test_get_valid_providers_returns_empty_on_error(monkeypatch):
@@ -110,6 +111,17 @@ def test_select_model_accepts_capability_list():
     assert factory.select_model(['reasoning'])['id'] == 'strong'
 
 
+def test_select_model_excludes_manual_only_models_from_auto():
+    factory = LLMFactory('anthropic')
+    factory.__dict__['model_map'] = {
+        'anthropic': {'models': [
+            {'id': 'manual', 'auto_route': False, 'capabilities': {'reasoning': 1.0}},
+            {'id': 'automatic', 'capabilities': {'reasoning': 0.8}},
+        ]}
+    }
+    assert factory.select_model({'reasoning': 1.0})['id'] == 'automatic'
+
+
 # --- _instantiate dispatch (mock provider SDK modules) ---
 
 def _install_fake_module(monkeypatch, module_name: str, class_name: str):
@@ -165,19 +177,33 @@ def test_instantiate_groq_no_json(monkeypatch):
     assert 'bound' not in captured
 
 
-def test_instantiate_anthropic(monkeypatch):
+def test_instantiate_anthropic_omits_sampling_parameters(monkeypatch):
+    # Current Claude models reject temperature/top_p/top_k with a 400.
     captured = _install_fake_module(monkeypatch, 'langchain_anthropic', 'ChatAnthropic')
     factory = LLMFactory('anthropic')
-    factory._instantiate({'id': 'claude'}, 'anthropic', 0.2, node_name='n', json_mode=False, top_k=5)
-    assert captured['model'] == 'claude'
-    assert captured['top_k'] == 5
+    factory._instantiate(
+        {'id': 'claude-opus-5-5'}, 'anthropic', 0.2, node_name='n', json_mode=False,
+        top_k=5, top_p=0.8,
+    )
+    assert captured['model'] == 'claude-opus-5-5'
+    assert 'temperature' not in captured
+    assert 'top_k' not in captured
+    assert 'top_p' not in captured
 
 
 def test_instantiate_openai(monkeypatch):
     captured = _install_fake_module(monkeypatch, 'langchain_openai', 'ChatOpenAI')
     factory = LLMFactory('openai')
-    factory._instantiate({'id': 'gpt'}, 'openai', 0.2, node_name='n', json_mode=False)
-    assert captured['model'] == 'gpt'
+    factory._instantiate({'id': 'gpt-6.2-sol'}, 'openai', 0.2, node_name='n', json_mode=False)
+    assert captured['model'] == 'gpt-6.2-sol'
+    assert captured['use_responses_api'] is True
+
+
+def test_instantiate_openai_legacy_model_uses_chat_completions(monkeypatch):
+    captured = _install_fake_module(monkeypatch, 'langchain_openai', 'ChatOpenAI')
+    factory = LLMFactory('openai')
+    factory._instantiate({'id': 'gpt-4.1'}, 'openai', 0.2, node_name='n', json_mode=False)
+    assert captured['use_responses_api'] is False
 
 
 def test_instantiate_google(monkeypatch):
@@ -185,6 +211,26 @@ def test_instantiate_google(monkeypatch):
     factory = LLMFactory('google')
     factory._instantiate({'id': 'gemini'}, 'google', 0.2, node_name='n', json_mode=False)
     assert captured['model'] == 'gemini'
+
+
+@pytest.mark.parametrize('model_id', ['gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-4-carbon'])
+def test_instantiate_gemini_fixed_sampling_models_omit_sampling_parameters(monkeypatch, model_id):
+    captured = _install_fake_module(monkeypatch, 'langchain_google_genai', 'ChatGoogleGenerativeAI')
+    factory = LLMFactory('google')
+    factory._instantiate(
+        {'id': model_id}, 'google', 0.2, node_name='n', json_mode=False,
+        top_k=5, top_p=0.8,
+    )
+    assert 'temperature' not in captured
+    assert 'top_k' not in captured
+    assert 'top_p' not in captured
+
+
+def test_instantiate_older_gemini_keeps_sampling_parameters(monkeypatch):
+    captured = _install_fake_module(monkeypatch, 'langchain_google_genai', 'ChatGoogleGenerativeAI')
+    factory = LLMFactory('google')
+    factory._instantiate({'id': 'gemini-3.5-flash-lite'}, 'google', 0.2, node_name='n', json_mode=False)
+    assert captured['temperature'] == 0.2
 
 
 def test_instantiate_mistral(monkeypatch):
@@ -206,8 +252,21 @@ def test_instantiate_zai_uses_env(monkeypatch):
     captured = _install_fake_module(monkeypatch, 'langchain_openai', 'ChatOpenAI')
     monkeypatch.setenv('ZAI_API_KEY', 'secret')
     factory = LLMFactory('zai')
-    factory._instantiate({'id': 'glm-5.2'}, 'zai', 0.2, node_name='n', json_mode=False)
+    factory._instantiate({'id': 'glm-5.3'}, 'zai', 0.2, node_name='n', json_mode=False)
     assert captured['base_url'] == 'https://api.z.ai/api/paas/v4'
+
+
+def test_instantiate_kimi_uses_env_and_omits_fixed_sampling(monkeypatch):
+    captured = _install_fake_module(monkeypatch, 'langchain_openai', 'ChatOpenAI')
+    monkeypatch.setenv('MOONSHOT_API_KEY', 'secret')
+    factory = LLMFactory('kimi')
+    factory._instantiate(
+        {'id': 'kimi-k3'}, 'kimi', 0.2, node_name='n', json_mode=False, top_p=0.8
+    )
+    assert captured['api_key'] == 'secret'
+    assert captured['base_url'] == 'https://api.moonshot.ai/v1'
+    assert 'temperature' not in captured
+    assert 'top_p' not in captured
 
 
 def test_instantiate_grok_uses_env(monkeypatch):
@@ -219,21 +278,27 @@ def test_instantiate_grok_uses_env(monkeypatch):
 
 
 def test_instantiate_azure_openai(monkeypatch):
-    captured = _install_fake_module(monkeypatch, 'langchain_openai', 'AzureChatOpenAI')
+    captured = _install_fake_module(monkeypatch, 'langchain_openai', 'ChatOpenAI')
     monkeypatch.setenv('AZURE_OPENAI_ENDPOINT', 'https://az')
     monkeypatch.setenv('AZURE_OPENAI_API_KEY', 'k')
     factory = LLMFactory('azure-openai')
     factory._instantiate({'id': 'dep'}, 'azure-openai', 0.2, node_name='n', json_mode=False)
-    assert captured['azure_endpoint'] == 'https://az'
+    assert captured['base_url'] == 'https://az/openai/v1'
+    assert captured['model'] == 'dep'
+    assert captured['use_responses_api'] is True
 
 
 def test_instantiate_azure_anthropic(monkeypatch):
-    captured = _install_fake_module(monkeypatch, 'langchain_openai', 'ChatOpenAI')
+    captured = _install_fake_module(monkeypatch, 'langchain_anthropic', 'ChatAnthropic')
     monkeypatch.setenv('AZURE_ANTHROPIC_ENDPOINT', 'https://aza')
     monkeypatch.setenv('AZURE_ANTHROPIC_API_KEY', 'k')
     factory = LLMFactory('azure-anthropic')
-    factory._instantiate({'id': 'claude'}, 'azure-anthropic', 0.2, node_name='n', json_mode=False)
-    assert captured['base_url'] == 'https://aza'
+    factory._instantiate({'id': 'claude'}, 'azure-anthropic', 0.2, node_name='n', json_mode=False, top_p=0.8)
+    assert captured['anthropic_api_url'] == 'https://aza/anthropic'
+    assert captured['anthropic_api_key'] == 'k'
+    assert captured['default_headers'] == {'api-key': 'k'}
+    assert 'temperature' not in captured
+    assert 'top_p' not in captured
 
 
 def test_instantiate_unknown_provider_raises():

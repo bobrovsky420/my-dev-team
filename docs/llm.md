@@ -2,14 +2,14 @@
 
 This page lists all providers and models configured in `config/tools/llms.yaml`.
 
-`llms.yaml` is a **generated file**: the source of truth is the shared model
-registry `models.yaml` in the sibling `my-dev-team-config` repository, which
-also generates the model catalogue of `my-dev-team-vs-code`. To add or change
-a model, edit the registry there and run `python scripts/sync_models.py` - see
-that repo's README for the schema. Never edit `llms.yaml` by hand. A committed
-pre-commit hook (`.githooks/pre-commit`, activate once with
-`git config core.hooksPath .githooks`) blocks commits while the generated file
-is stale; it skips silently on machines without the config checkout.
+`llms.yaml` is a **generated file**: the source of truth is the model
+registry [`registry/models.yaml`](../registry/models.yaml). To add or change a
+model, edit the registry and run `python scripts/sync_models.py` - see
+[registry/README.md](../registry/README.md) for the schema. Never edit
+`llms.yaml` by hand. The test suite (`tests/test_registry_sync.py`) fails
+while the generated file is stale, and a committed pre-commit hook
+(`.githooks/pre-commit`, activate once with
+`git config core.hooksPath .githooks`) blocks such a commit.
 
 The **Verified** column is updated manually when integration tests pass for that model. A blank cell means the model has not yet been tested end-to-end.
 
@@ -63,12 +63,12 @@ Pass `--no-complexity-routing` on the CLI (or set `no_complexity_routing: true` 
 Each model in `llms.yaml` may declare a `complexity_fit` block:
 
 ```yaml
-- id: 'claude-opus-4-8'
+- id: 'claude-opus-5-5'
   capabilities:
-      reasoning: 0.98
-      code-generation: 0.97
-      code-analysis: 0.97
-      planning: 0.97
+      reasoning: 0.99
+      code-generation: 0.98
+      code-analysis: 0.98
+      planning: 0.98
   complexity_fit: {low: 0.3, medium: 0.8, high: 1.0}
 ```
 
@@ -99,7 +99,7 @@ complexity_overrides:
 ```
 
 Supported override keys:
-- `temperature` - replaces the base temperature for calls at this complexity
+- `temperature` - replaces the base temperature for calls at this complexity (ignored by providers whose models fix their own sampling: Anthropic, Kimi and Gemini 3.7 and later)
 - `thinking` - for Ollama models, overrides the model-level `thinking:` default (enables or disables the reasoning stream)
 
 ### Telemetry
@@ -118,7 +118,7 @@ The agent prompts assume a capable model; a weaker model needs extra nudging to 
 | `reasoning` | 0.8 | work step by step, do not guess at unproven conclusions |
 | `code-generation` | 0.85 | never invent paths/APIs/identifiers - verify with a tool |
 
-A frontier model (Opus, GPT-5.5, Gemini Pro) clears every threshold and gets nothing - its prompt is byte-identical to before. A small local model (qwen3:8b, gemma3:4b) collects most of the lines. A missing score counts as 0, so an unscored model gets the full set. No per-model configuration is involved: a newly registered model is steered automatically from its registry scores, and the section follows complexity routing (the low-complexity chain of an agent may be steered while its high-complexity chain is not). Fired rules are logged at DEBUG per node and model.
+A frontier model (Opus, GPT-6, Gemini 4) clears every threshold and gets nothing - its prompt is byte-identical to before. A small local model (qwen3:8b, gemma3:4b) collects most of the lines. A missing score counts as 0, so an unscored model gets the full set. No per-model configuration is involved: a newly registered model is steered automatically from its registry scores, and the section follows complexity routing (the low-complexity chain of an agent may be steered while its high-complexity chain is not). Fired rules are logged at DEBUG per node and model.
 
 ---
 
@@ -137,29 +137,40 @@ Each corrective re-ask is a real, billed model call, so it is metered: the call 
 
 | Model | Best for | Verified |
 |---|---|---|
-| `claude-opus-4-8` | reasoning, planning, code | |
-| `claude-sonnet-4-6` | planning, code generation, code analysis | |
-| `claude-haiku-4-5-20251001` | fast utility tasks | |
+| `claude-fable-5-2` | premium frontier reasoning and code (manual pin only) | |
+| `claude-opus-5-5` | reasoning, planning, code | |
+| `claude-sonnet-5-5` | planning, code generation, code analysis | |
+| `claude-haiku-5-5` | fast utility tasks | |
+
+`claude-fable-5-2` is deliberately excluded from automatic routing because of
+its premium cost. It remains available when passed to `create(model=...)`.
+
+Every current Claude model rejects `temperature`, `top_p` and `top_k` with a
+400 error, so the integration never sends the agents' sampling values to
+Anthropic (or to Claude on Azure). Thinking is on by default on all four
+models; on Opus 5.5 it cannot be turned off.
 
 ---
 
 ## azure-anthropic
 
-**Package:** `pip install "my-dev-team[openai]"` (uses OpenAI-compatible client)
+**Package:** `pip install "my-dev-team[anthropic]"` (uses the native Claude Messages client)
 **Env vars:** `AZURE_ANTHROPIC_ENDPOINT`, `AZURE_ANTHROPIC_API_KEY`
 
 ```
-AZURE_ANTHROPIC_ENDPOINT=https://your-resource.services.ai.azure.com/models
+AZURE_ANTHROPIC_ENDPOINT=https://your-resource.services.ai.azure.com
 AZURE_ANTHROPIC_API_KEY=your_key_here
 ```
 
-Claude models deployed via Azure AI Foundry expose an OpenAI-compatible REST API. The endpoint URL is available in the Azure AI Foundry portal under your model deployment.
+Claude models deployed via Azure AI Foundry use the native Anthropic Messages
+API at `<endpoint>/anthropic/v1/messages`. The endpoint URL is available in the
+Azure AI Foundry portal under your model deployment.
 
 | Model | Best for | Verified |
 |---|---|---|
-| `claude-opus-4-8` | reasoning, planning, code | |
-| `claude-sonnet-4-6` | planning, code generation, code analysis | |
-| `claude-haiku-4-5-20251001` | fast utility tasks | |
+| `claude-opus-5-5` | reasoning, planning, code | |
+| `claude-sonnet-5-5` | planning, code generation, code analysis | |
+| `claude-haiku-5-5` | fast utility tasks | |
 
 ---
 
@@ -173,12 +184,17 @@ AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com
 AZURE_OPENAI_API_KEY=your_key_here
 ```
 
-By default the deployment name is assumed to match the model `id` in `llms.yaml`. If your Azure deployment has a different name, set `AZURE_OPENAI_DEPLOYMENT` to override it for all models. The API version defaults to `2024-08-01-preview` and can be overridden with `AZURE_OPENAI_API_VERSION`.
+Azure OpenAI uses the v1 Responses endpoint at `<endpoint>/openai/v1`. By
+default the deployment name is assumed to match the model `id` in `llms.yaml`.
+If your Azure deployment has a different name, set `AZURE_OPENAI_DEPLOYMENT`
+to override it for all models.
 
 | Model | Best for | Verified |
 |---|---|---|
-| `gpt-5.5` | reasoning, planning, code | |
-| `gpt-5.4-mini` | fast utility tasks | |
+| `gpt-6.3-astra` | premium frontier reasoning and code (manual pin only) | |
+| `gpt-6.2-sol` | complex reasoning, planning, code | |
+| `gpt-6.1-terra` | balanced reasoning, planning, code | |
+| `gpt-6-luna` | fast, cost-sensitive utility tasks | |
 
 ---
 
@@ -187,12 +203,20 @@ By default the deployment name is assumed to match the model `id` in `llms.yaml`
 **Package:** `pip install "my-dev-team[openai]"`
 **Env var:** `OPENAI_API_KEY`
 
+The GPT-6 family uses OpenAI's Responses API. All four registered tiers
+have a 1.05M-token context window; capability routing selects the tier that
+best fits each agent and task complexity. `gpt-6.3-astra` is excluded from
+automatic routing because of its premium cost.
+
 | Model | Best for | Verified |
 |---|---|---|
-| `gpt-5.5` | reasoning, planning | |
-| `gpt-5.1-codex-mini` | code generation, code analysis | |
-| `gpt-4.1` | planning, code generation | |
-| `gpt-4.1-mini` | fast utility tasks | |
+| `gpt-6.3-astra` | premium frontier reasoning and code (manual pin only) | |
+| `gpt-6.2-sol` | complex reasoning, planning, code | |
+| `gpt-6.1-terra` | balanced reasoning, planning, code | |
+| `gpt-6-luna` | fast, cost-sensitive utility tasks | |
+
+The previous GPT-5.6 tiers (`gpt-5.6-sol`, `gpt-5.6-terra` and `gpt-5.6-luna`)
+have been retired from the registry in favour of the GPT-6 family.
 
 ---
 
@@ -203,9 +227,11 @@ By default the deployment name is assumed to match the model `id` in `llms.yaml`
 
 | Model | Best for | Verified |
 |---|---|---|
-| `qwen/qwen3-32b` | reasoning | 2026-03-28 |
 | `openai/gpt-oss-120b` | planning, code generation, code analysis | 2026-03-28 |
-| `llama-3.1-8b-instant` | fast utility tasks | 2026-03-28 |
+| `openai/gpt-oss-20b` | fast utility tasks | |
+| `qwen/qwen3.8-27b` | preview reasoning and code (manual pin only) | |
+
+The Qwen3.8 preview remains pinnable but is excluded from automatic routing.
 
 ---
 
@@ -238,9 +264,13 @@ LangChain reports this provider as `google_genai`. The alias `'google_genai/*': 
 
 | Model | Best for | Verified |
 |---|---|---|
-| `gemini-3.1-pro-preview` | reasoning, planning, code, long context | |
-| `gemini-3.5-flash` | balanced all-round work, long context | |
-| `gemini-3.1-flash-lite` | fast utility tasks | |
+| `gemini-4-carbon` | complex reasoning, planning, code, long context | |
+| `gemini-3.8-flash` | balanced reasoning, code, long context | |
+| `gemini-3.5-flash-lite` | fast utility tasks, long context | |
+
+Gemini 3.7 and later (including Gemini 4) control their own sampling
+configuration, so the integration omits `temperature`, `top_p` and `top_k` for
+those models.
 
 ---
 
@@ -251,9 +281,13 @@ LangChain reports this provider as `google_genai`. The alias `'google_genai/*': 
 
 | Model | Best for | Verified |
 |---|---|---|
-| `mistral-medium-latest` | planning, code generation, code analysis | |
-| `codestral-latest` | code generation, code analysis | |
-| `mistral-small-latest` | fast utility tasks | |
+| `mistral-large-4-0` | planning, code generation, code analysis | |
+| `mistral-5-flash` | preview agentic coding (manual pin only) | |
+| `mistral-small-2603` | fast utility tasks | |
+
+Mistral Medium 3.5 (deprecated) and Codestral 25.08 (retiring 2026-12-31) were
+retired from the registry in favour of Mistral Large 4. The Mistral 5 Flash
+public preview is pinnable but excluded from automatic routing.
 
 ---
 
@@ -265,7 +299,11 @@ LangChain reports this provider as `google_genai`. The alias `'google_genai/*': 
 | Model | Best for | Verified |
 |---|---|---|
 | `deepseek-v4-pro` | reasoning, planning | |
-| `deepseek-v4-flash` | planning, code generation, code analysis | |
+| `deepseek-flash` | planning, code generation, code analysis | |
+
+`deepseek-flash` is DeepSeek's stable name for its current Flash model
+(DeepSeek-V4.1-Flash-1214); the old `deepseek-v4-flash` name is now only an
+alias for it.
 
 ---
 
@@ -276,8 +314,27 @@ LangChain reports this provider as `google_genai`. The alias `'google_genai/*': 
 
 | Model | Best for | Verified |
 |---|---|---|
-| `glm-5.2` | reasoning, planning, code | |
+| `glm-5.4` | reasoning, planning, code | |
 | `glm-4.7-flash` | fast utility tasks | |
+
+---
+
+## kimi
+
+**Package:** `pip install "my-dev-team[openai]"` (uses OpenAI-compatible client)
+**Env var:** `MOONSHOT_API_KEY`
+
+Kimi uses the Chat Completions endpoint at `https://api.moonshot.ai/v1`.
+The active frontier models fix their own sampling parameters, so the integration
+omits agent-level `temperature` and `top_p` values.
+
+| Model | Best for | Verified |
+|---|---|---|
+| `kimi-k3.1-pro` | complex reasoning, planning, long-horizon coding | |
+| `kimi-k3` | balanced reasoning, agents and code | |
+
+Moonshot retires the whole K2 series (including `kimi-k2.7-code` and
+`kimi-k2.6`) at the end of December 2026, so only the K3 family is registered.
 
 ---
 
@@ -288,9 +345,8 @@ LangChain reports this provider as `google_genai`. The alias `'google_genai/*': 
 
 | Model | Best for | Verified |
 |---|---|---|
-| `grok-4.3` | reasoning, planning, code | |
-| `grok-4.1-fast` | planning, code generation, code analysis | |
-| `grok-code-fast-1` | fast utility tasks | |
+| `grok-4.7` | complex reasoning, planning, code | |
+| `grok-4.3` | balanced reasoning, planning, code, long context | |
 
 ---
 
@@ -302,9 +358,8 @@ The `free` provider is a compound provider - each model entry carries a `provide
 
 | Model | Backend | Best for |
 |---|---|---|
-| `qwen/qwen3-32b` | groq | balanced all-round work |
 | `openai/gpt-oss-120b` | groq | reasoning, planning, code |
-| `llama-3.1-8b-instant` | groq | fast utility tasks |
+| `openai/gpt-oss-20b` | groq | fast utility tasks |
 | `qwen3-coder:30b` | ollama | code generation, code analysis |
 
 ---
@@ -317,6 +372,6 @@ Independently of throttling, a rate-limited call (HTTP 429) is retried automatic
 
 ## Adding models
 
-`llms.yaml` is generated - do not edit it by hand. To add a model, add an entry to `models.yaml` in the `my-dev-team-config` repository (unified capability scores plus a `complexity_fit` block, see that repo's README) and run `python scripts/sync_models.py` there. Then add a row to the table above with an empty Verified cell. Mark Verified once integration tests confirm the model works end-to-end with the full agent workflow.
+`llms.yaml` is generated - do not edit it by hand. To add a model, add an entry to `registry/models.yaml` (unified capability scores plus a `complexity_fit` block, see [registry/README.md](../registry/README.md)) and run `python scripts/sync_models.py`. Then add a row to the table above with an empty Verified cell. Mark Verified once integration tests confirm the model works end-to-end with the full agent workflow.
 
 To add an entirely new provider, add a `case` block in `LLMFactory._instantiate()` in `src/devteam/utils/llm_factory.py`, add the provider to `DEVTEAM_PROVIDERS` in the sync script, and add a new section on this page.
